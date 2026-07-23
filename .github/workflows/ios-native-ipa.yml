@@ -61,9 +61,16 @@ jobs:
         run: |
           app="$RUNNER_TEMP/DanceFactory.xcarchive/Products/Applications/DanceFactory.app"
           test -d "$app"
-          mkdir -p "$RUNNER_TEMP/unsigned/Payload"
-          cp -R "$app" "$RUNNER_TEMP/unsigned/Payload/"
-          ditto -c -k --sequesterRsrc "$RUNNER_TEMP/unsigned" "$RUNNER_TEMP/DanceFactory-unsigned.ipa"
+          staging="$RUNNER_TEMP/unsigned"
+          rm -rf "$staging"
+          mkdir -p "$staging/Payload"
+          cp -R "$app" "$staging/Payload/"
+          # 清理 macOS 扩展属性、资源分支与 .DS_Store，避免 ESign 等重签工具解包出错
+          find "$staging" -name '.DS_Store' -delete
+          xattr -cr "$staging/Payload" || true
+          # 标准 IPA 打包：Payload 位于压缩包根目录，不写入 HFS 资源分支 / __MACOSX
+          ( cd "$staging" && zip -qry "$RUNNER_TEMP/DanceFactory-unsigned.ipa" Payload )
+          echo "=== IPA 内部结构 ===" && unzip -l "$RUNNER_TEMP/DanceFactory-unsigned.ipa"
 
       - name: Upload unsigned IPA
         uses: actions/upload-artifact@v4
