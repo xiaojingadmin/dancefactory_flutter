@@ -4,26 +4,38 @@ import 'package:flutter/widgets.dart';
 /// 键盘快捷键服务
 class KeyboardShortcutService {
   /// 检查是否按下Ctrl键（Windows/Linux）或Cmd键（macOS）
-  static bool isModifierPressed(RawKeyEvent event) {
-    return event.isControlPressed || event.isMetaPressed;
+  static bool isModifierPressed() {
+    return HardwareKeyboard.instance.isControlPressed ||
+        HardwareKeyboard.instance.isMetaPressed;
   }
 
   /// 检查是否按下Shift键
-  static bool isShiftPressed(RawKeyEvent event) {
-    return event.isShiftPressed;
+  static bool isShiftPressed() {
+    return HardwareKeyboard.instance.isShiftPressed;
+  }
+
+  static bool _isTextInputFocused() {
+    final context = FocusManager.instance.primaryFocus?.context;
+    return context != null &&
+        (context.widget is EditableText ||
+            context.findAncestorWidgetOfExactType<EditableText>() != null);
   }
 
   /// 处理键盘事件
   static KeyEventResult handleKeyEvent(
-    RawKeyEvent event,
+    KeyEvent event,
     KeyboardShortcutCallbacks callbacks,
   ) {
-    if (event is! RawKeyDownEvent) {
-      return KeyEventResult.ignored;
+    // F 是唯一需要同时处理按下和松开的快捷键。
+    if (event is KeyUpEvent && event.logicalKey == LogicalKeyboardKey.keyF) {
+      callbacks.onBeatTapUp?.call();
+      return KeyEventResult.handled;
     }
+    // KeyRepeatEvent 会落到这里，避免长按 F 或其他快捷键时重复触发。
+    if (event is! KeyDownEvent) return KeyEventResult.ignored;
 
-    final isCtrl = isModifierPressed(event);
-    final isShift = isShiftPressed(event);
+    final isCtrl = isModifierPressed();
+    final isShift = isShiftPressed();
     final key = event.logicalKey;
 
     // Ctrl+Z - 撤销
@@ -63,14 +75,16 @@ class KeyboardShortcutService {
       return KeyEventResult.handled;
     }
 
-    // F - 在当前时间创建关键帧
+    // F - 拍打音乐节拍。KeyRepeatEvent 已在上方过滤，避免长按重复建帧。
     if (!isCtrl && key == LogicalKeyboardKey.keyF) {
-      callbacks.onCreateKeyframe?.call();
+      if (_isTextInputFocused()) return KeyEventResult.ignored;
+      (callbacks.onBeatTapDown ?? callbacks.onCreateKeyframe)?.call();
       return KeyEventResult.handled;
     }
 
     // Delete/Backspace - 删除选中项
-    if (key == LogicalKeyboardKey.delete || key == LogicalKeyboardKey.backspace) {
+    if (key == LogicalKeyboardKey.delete ||
+        key == LogicalKeyboardKey.backspace) {
       callbacks.onDelete?.call();
       return KeyEventResult.handled;
     }
@@ -113,6 +127,9 @@ class KeyboardShortcutCallbacks {
   final VoidCallback? onOpen;
   final VoidCallback? onNew;
   final VoidCallback? onPlayPause;
+  final VoidCallback? onBeatTapDown;
+  final VoidCallback? onBeatTapUp;
+  @Deprecated('Use onBeatTapDown/onBeatTapUp for F tap recording')
   final VoidCallback? onCreateKeyframe;
   final VoidCallback? onDelete;
   final Function(int milliseconds)? onSeekBackward;
@@ -127,6 +144,8 @@ class KeyboardShortcutCallbacks {
     this.onOpen,
     this.onNew,
     this.onPlayPause,
+    this.onBeatTapDown,
+    this.onBeatTapUp,
     this.onCreateKeyframe,
     this.onDelete,
     this.onSeekBackward,
@@ -149,12 +168,10 @@ class KeyboardShortcutListener extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return RawKeyboardListener(
-      focusNode: FocusNode(),
+    return Focus(
       autofocus: true,
-      onKey: (event) {
-        KeyboardShortcutService.handleKeyEvent(event, callbacks);
-      },
+      onKeyEvent: (node, event) =>
+          KeyboardShortcutService.handleKeyEvent(event, callbacks),
       child: child,
     );
   }

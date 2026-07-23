@@ -10,6 +10,9 @@ final formationProvider = ChangeNotifierProvider<FormationProvider>((ref) {
   return FormationProvider();
 });
 
+/// F 键拍打所处的时间轴阶段。
+enum BeatTapPhase { idle, holding, transition }
+
 /// 队形编排核心ViewModel
 class FormationProvider extends ChangeNotifier {
   DanceGroup? _currentGroup;
@@ -22,6 +25,10 @@ class FormationProvider extends ChangeNotifier {
   String? _audioPath;
   bool _enableInterpolation = true; // 是否启用插值
   final Set<String> _selectedDancerIds = {}; // 多选支持
+  BeatTapPhase _beatTapPhase = BeatTapPhase.idle;
+  String? _beatTapFormationId;
+  int? _beatTapReleaseTime;
+  int _beatTapCount = 0;
 
   // Undo/Redo栈
   final List<DanceGroup> _undoStack = [];
@@ -39,6 +46,8 @@ class FormationProvider extends ChangeNotifier {
   String? get videoPath => _videoPath;
   String? get audioPath => _audioPath;
   bool get enableInterpolation => _enableInterpolation;
+  BeatTapPhase get beatTapPhase => _beatTapPhase;
+  bool get isBeatTapping => _beatTapPhase != BeatTapPhase.idle;
   Set<String> get selectedDancerIds => _selectedDancerIds;
   bool get hasSelection => _selectedDancerIds.isNotEmpty;
 
@@ -71,6 +80,7 @@ class FormationProvider extends ChangeNotifier {
   }
 
   void setCurrentGroup(DanceGroup? group) {
+    _resetBeatTap(resetCount: true);
     _currentGroup = group;
     _currentFormationIndex = 0;
     _currentTime = 0;
@@ -122,12 +132,19 @@ class FormationProvider extends ChangeNotifier {
   }
 
   void setCurrentTime(int time) {
-    _currentTime = time;
+    _currentTime = time.clamp(0, _duration);
+    final active = _findFormationById(_beatTapFormationId);
+    if (active != null && _currentTime < active.timestamp) {
+      _resetBeatTap();
+    }
     _updateCurrentFormationByTime();
     notifyListeners();
   }
 
   void setPlaying(bool playing) {
+    if (_isPlaying && !playing) {
+      finishBeatTap();
+    }
     _isPlaying = playing;
     notifyListeners();
   }
@@ -267,6 +284,142 @@ class FormationProvider extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// 按下 F：结束红色变化段，在当前播放位置创建关键帧并开始绿色保持段。
+  bool beatTapDown() {
+    if (_currentGroup == null ||
+        !_isPlaying ||
+        _beatTapPhase == BeatTapPhase.holding) {
+      return false;
+    }
+
+    final timestamp = _currentTime.clamp(0, _duration);
+    if (_beatTapPhase == BeatTapPhase.transition &&
+        _beatTapReleaseTime != null &&
+        timestamp <= _beatTapReleaseTime!) {
+      return false;
+    }
+
+    _saveStateForUndo();
+    final sourceDancers =
+        currentFormation?.dancers.map((d) => d.copy()).toList() ?? <Dancer>[];
+    Formation? formation;
+    for (final item in _currentGroup!.formations) {
+      if (item.timestamp == timestamp) {
+        formation = item;
+        break;
+      }
+    }
+
+    final transitionDuration = _beatTapPhase == BeatTapPhase.transition
+        ? timestamp - (_beatTapReleaseTime ?? timestamp)
+        : 0;
+
+    if (formation == null) {
+      _beatTapCount++;
+      formation = Formation(
+        id: DateTime.now().microsecondsSinceEpoch.toString(),
+        name: '节拍 $_beatTapCount',
+        timestamp: timestamp,
+        holdDuration: 0,
+        duration: transitionDuration,
+        dancers: sourceDancers,
+      );
+      _currentGroup!.formations.add(formation);
+      _currentGroup!.formations.sort((a, b) => a.timestamp.compareTo(b.timestamp));
+    } else {
+      formation.duration = transitionDuration;
+      formation.holdDuration = 0;
+    }
+
+    _currentFormationIndex =
+        _currentGroup!.formations.indexWhere((f) => f.id == formation!.id);
+    _beatTapFormationId = formation.id;
+    _beatTapReleaseTime = null;
+    _beatTapPhase = BeatTapPhase.holding;
+    _markDirty();
+    notifyListeners();
+    return true;
+  }
+
+  /// 松开 F：结束绿色保持段并进入红色变化段。
+  bool beatTapUp() {
+    if (_beatTapPhase != BeatTapPhase.holding) return false;
+
+    final formation = _findFormationById(_beatTapFormationId);
+    if (formation == null) {
+      _resetBeatTap();
+      return false;
+    }
+
+    final releaseTime = _currentTime.clamp(formation.timestamp, _duration);
+    formation.holdDuration = releaseTime - formation.timestamp;
+    _beatTapReleaseTime = releaseTime;
+    _beatTapPhase = BeatTapPhase.transition;
+    _markDirty();
+    notifyListeners();
+    return true;
+  }
+
+  /// 暂停时保存当前区间，并在播放头处补充一个结束帧。
+  bool finishBeatTap() {
+    if (_currentGroup == null || _beatTapPhase == BeatTapPhase.idle) {
+      return false;
+    }
+
+    final active = _findFormationById(_beatTapFormationId);
+    if (active == null) {
+      _resetBeatTap();
+      return false;
+    }
+
+    final endTime = _currentTime.clamp(active.timestamp, _duration);
+    if (_beatTapPhase == BeatTapPhase.holding) {
+      active.holdDuration = endTime - active.timestamp;
+      _beatTapReleaseTime = endTime;
+    }
+
+    if (endTime > active.timestamp &&
+        !_currentGroup!.formations.any((f) => f.timestamp == endTime)) {
+      _beatTapCount++;
+      final endFormation = Formation(
+        id: DateTime.now().microsecondsSinceEpoch.toString(),
+        name: '节拍结束 $_beatTapCount',
+        timestamp: endTime,
+        holdDuration: 0,
+        duration: _beatTapPhase == BeatTapPhase.transition
+            ? endTime - (_beatTapReleaseTime ?? endTime)
+            : 0,
+        dancers: active.dancers.map((d) => d.copy()).toList(),
+      );
+      _currentGroup!.formations.add(endFormation);
+      _currentGroup!.formations.sort((a, b) => a.timestamp.compareTo(b.timestamp));
+      _currentFormationIndex =
+          _currentGroup!.formations.indexWhere((f) => f.id == endFormation.id);
+    }
+
+    _resetBeatTap();
+    _markDirty();
+    notifyListeners();
+    return true;
+  }
+
+  Formation? _findFormationById(String? id) {
+    if (_currentGroup == null || id == null) return null;
+    for (final formation in _currentGroup!.formations) {
+      if (formation.id == id) return formation;
+    }
+    return null;
+  }
+
+  void _resetBeatTap({bool resetCount = false}) {
+    _beatTapPhase = BeatTapPhase.idle;
+    _beatTapFormationId = null;
+    _beatTapReleaseTime = null;
+    if (resetCount) {
+      _beatTapCount = 0;
+    }
+  }
+
   void deleteFormation(int index) {
     if (_currentGroup == null || _currentGroup!.formations.length <= 1) return;
 
@@ -305,6 +458,8 @@ class FormationProvider extends ChangeNotifier {
   bool undo() {
     if (!canUndo) return false;
 
+    _resetBeatTap();
+
     // 保存当前状态到redo栈
     final currentState = DanceGroup(
       id: _currentGroup!.id,
@@ -324,6 +479,8 @@ class FormationProvider extends ChangeNotifier {
 
   bool redo() {
     if (!canRedo) return false;
+
+    _resetBeatTap();
 
     // 保存当前状态到undo栈
     _saveStateForUndo();

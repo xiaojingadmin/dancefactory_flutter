@@ -7,6 +7,7 @@ class TimelineWidget extends StatefulWidget {
   final int duration;
   final List<Formation> formations;
   final bool isPlaying;
+  final String? beatTapStatus;
   final Function(int time)? onTimeChanged;
   final Function()? onPlayPause;
   final Function(int timestamp)? onFormationTap;
@@ -17,6 +18,7 @@ class TimelineWidget extends StatefulWidget {
     required this.duration,
     required this.formations,
     this.isPlaying = false,
+    this.beatTapStatus,
     this.onTimeChanged,
     this.onPlayPause,
     this.onFormationTap,
@@ -98,6 +100,28 @@ class _TimelineWidgetState extends State<TimelineWidget> {
                 ),
                 const SizedBox(width: 8),
                 Text(_formatTime(widget.currentTime)),
+                if (widget.beatTapStatus != null) ...[
+                  const SizedBox(width: 12),
+                  Container(
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                    decoration: BoxDecoration(
+                      color: widget.beatTapStatus!.contains('保持')
+                          ? Colors.green.withValues(alpha: 0.18)
+                          : Colors.red.withValues(alpha: 0.18),
+                      borderRadius: BorderRadius.circular(4),
+                    ),
+                    child: Text(
+                      widget.beatTapStatus!,
+                      style: TextStyle(
+                        color: widget.beatTapStatus!.contains('保持')
+                            ? Colors.greenAccent
+                            : Colors.redAccent,
+                        fontSize: 12,
+                      ),
+                    ),
+                  ),
+                ],
                 const SizedBox(width: 8),
                 Expanded(
                   child: SliderTheme(
@@ -163,6 +187,7 @@ class TimelinePainter extends CustomPainter {
   final int currentTime;
   final int duration;
   final List<Formation> formations;
+  final int formationsRevision;
   final bool isDragging;
   final double? dragPosition;
 
@@ -172,7 +197,17 @@ class TimelinePainter extends CustomPainter {
     required this.formations,
     this.isDragging = false,
     this.dragPosition,
-  });
+  }) : formationsRevision = Object.hashAll(
+          formations.map(
+            (formation) => Object.hash(
+              formation.id,
+              formation.name,
+              formation.timestamp,
+              formation.holdDuration,
+              formation.duration,
+            ),
+          ),
+        );
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -184,6 +219,9 @@ class TimelinePainter extends CustomPainter {
 
     // 绘制时间刻度
     _drawTimeMarkers(canvas, size);
+
+    // F 拍打生成的绿色保持段与红色变化段。
+    _drawFormationIntervals(canvas, size);
 
     // 绘制关键帧标记
     _drawFormationMarkers(canvas, size);
@@ -293,6 +331,37 @@ class TimelinePainter extends CustomPainter {
     }
   }
 
+  void _drawFormationIntervals(Canvas canvas, Size size) {
+    const top = 38.0;
+    final height = (size.height - 78).clamp(0.0, size.height);
+
+    for (final formation in formations) {
+      if (formation.duration > 0) {
+        final start = _timeToPosition(
+          (formation.timestamp - formation.duration).clamp(0, duration),
+          size.width,
+        );
+        final end = _timeToPosition(formation.timestamp, size.width);
+        canvas.drawRect(
+          Rect.fromLTWH(start, top, end - start, height),
+          Paint()..color = Colors.red.withValues(alpha: 0.18),
+        );
+      }
+
+      if (formation.holdDuration > 0) {
+        final start = _timeToPosition(formation.timestamp, size.width);
+        final end = _timeToPosition(
+          (formation.timestamp + formation.holdDuration).clamp(0, duration),
+          size.width,
+        );
+        canvas.drawRect(
+          Rect.fromLTWH(start, top, end - start, height),
+          Paint()..color = Colors.green.withValues(alpha: 0.18),
+        );
+      }
+    }
+  }
+
   void _drawPlayhead(Canvas canvas, Size size, double x) {
     // 播放头线
     final linePaint = Paint()
@@ -327,7 +396,7 @@ class TimelinePainter extends CustomPainter {
   bool shouldRepaint(TimelinePainter oldDelegate) {
     return oldDelegate.currentTime != currentTime ||
         oldDelegate.duration != duration ||
-        oldDelegate.formations != formations ||
+        oldDelegate.formationsRevision != formationsRevision ||
         oldDelegate.isDragging != isDragging ||
         oldDelegate.dragPosition != dragPosition;
   }

@@ -186,7 +186,9 @@ class KeyboardShortcutsDialog extends StatelessWidget {
             _buildSection(
               '关键帧操作',
               [
-                _Shortcut('F', '在当前时间创建关键帧'),
+                _Shortcut('按下 F', '创建关键帧并开始保持队形'),
+                _Shortcut('松开 F', '结束保持并开始队形变化'),
+                _Shortcut('暂停', '保存拍打区间并补充结束帧'),
               ],
             ),
           ],

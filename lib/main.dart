@@ -486,9 +486,19 @@ class MainWindow extends ConsumerWidget {
         onPlayPause: () {
           formationNotifier.setPlaying(!formation.isPlaying);
         },
-        onCreateKeyframe: formation.currentGroup != null
-            ? () => _showAddFormationDialog(context, ref)
+        onBeatTapDown: formation.currentGroup != null
+            ? () {
+                if (!formationNotifier.beatTapDown() && !formation.isPlaying) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(
+                      content: Text('请先播放媒体，再使用 F 键拍打节拍'),
+                      duration: Duration(seconds: 2),
+                    ),
+                  );
+                }
+              }
             : null,
+        onBeatTapUp: formationNotifier.beatTapUp,
         onSeekBackward: (ms) {
           final newTime = (formation.currentTime - ms).clamp(0, formation.duration);
           formationNotifier.setCurrentTime(newTime);
@@ -811,6 +821,11 @@ class MainWindow extends ConsumerWidget {
                         duration: formation.duration,
                         formations: formation.currentGroup!.formations,
                         isPlaying: formation.isPlaying,
+                        beatTapStatus: formation.beatTapPhase == BeatTapPhase.holding
+                            ? 'F 拍打：保持'
+                            : formation.beatTapPhase == BeatTapPhase.transition
+                                ? 'F 拍打：变化'
+                                : null,
                         onTimeChanged: (time) {
                           formationNotifier.setCurrentTime(time);
                         },
