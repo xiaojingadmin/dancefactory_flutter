@@ -146,7 +146,7 @@ Release 产物位于 `build/windows/x64/runner/Release/`。
 
 原生 SwiftUI 实现在 `ios-native/`，与 Flutter Windows 版本相互独立。它包含舞者编排、拖动定位、关键帧时间轴、快捷队形，以及 JSON 工程导入导出。
 
-GitHub Actions 工作流 `.github/workflows/ios-native-ipa.yml` 会在 macOS runner 上生成 Xcode 工程、安装签名材料并导出 IPA。首次使用前，在仓库 Secrets 中配置 `IOS_TEAM_ID`、`IOS_CERTIFICATE_BASE64`、`IOS_CERTIFICATE_PASSWORD`、`IOS_KEYCHAIN_PASSWORD`、`IOS_PROVISIONING_PROFILE_NAME`、`APPSTORE_ISSUER_ID`、`APPSTORE_KEY_ID` 和 `APPSTORE_API_PRIVATE_KEY`，Bundle ID 为 `com.dancefactory.ios`。当前公开 Xcode 工具链尚不支持 Swift 7 language mode，因此工程使用可实际构建的 Swift 6 mode，并在每次 CI 构建中输出实际编译器版本。
+GitHub Actions 工作流 `.github/workflows/ios-native-ipa.yml` 使用 `NOSIGN` 模式，在 macOS runner 上生成未签名的 IPA，不需要 Apple 证书、描述文件或 Secrets。该 IPA 只能用于构建产物检查，不能直接安装到 iPhone、提交 TestFlight 或 App Store。Bundle ID 为 `com.dancefactory.ios`。当前公开 Xcode 工具链尚不支持 Swift 7 language mode，因此工程使用可实际构建的 Swift 6 mode，并在每次 CI 构建中输出实际编译器版本。
 
 ## 技术栈
 

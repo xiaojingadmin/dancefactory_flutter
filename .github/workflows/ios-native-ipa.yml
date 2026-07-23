@@ -21,7 +21,6 @@ jobs:
       SCHEME: DanceFactory
       CONFIGURATION: Release
       BUNDLE_ID: com.dancefactory.ios
-      TEAM_ID: ${{ secrets.IOS_TEAM_ID }}
 
     steps:
       - name: Checkout
@@ -44,40 +43,7 @@ jobs:
         working-directory: ios-native
         run: xcodegen generate
 
-      - name: Validate signing configuration
-        env:
-          CERTIFICATE: ${{ secrets.IOS_CERTIFICATE_BASE64 }}
-          CERTIFICATE_PASSWORD: ${{ secrets.IOS_CERTIFICATE_PASSWORD }}
-          KEYCHAIN_PASSWORD: ${{ secrets.IOS_KEYCHAIN_PASSWORD }}
-          PROFILE_NAME: ${{ secrets.IOS_PROVISIONING_PROFILE_NAME }}
-          ISSUER_ID: ${{ secrets.APPSTORE_ISSUER_ID }}
-          KEY_ID: ${{ secrets.APPSTORE_KEY_ID }}
-          PRIVATE_KEY: ${{ secrets.APPSTORE_API_PRIVATE_KEY }}
-        run: |
-          for value in TEAM_ID CERTIFICATE CERTIFICATE_PASSWORD KEYCHAIN_PASSWORD PROFILE_NAME ISSUER_ID KEY_ID PRIVATE_KEY; do
-            if [ -z "${!value}" ]; then
-              echo "Missing required secret: $value" >&2
-              exit 1
-            fi
-          done
-
-      - name: Import signing certificate
-        uses: apple-actions/import-codesign-certs@v3
-        with:
-          p12-file-base64: ${{ secrets.IOS_CERTIFICATE_BASE64 }}
-          p12-password: ${{ secrets.IOS_CERTIFICATE_PASSWORD }}
-          keychain-password: ${{ secrets.IOS_KEYCHAIN_PASSWORD }}
-
-      - name: Install provisioning profile
-        uses: apple-actions/download-provisioning-profiles@v1
-        with:
-          bundle-id: ${{ env.BUNDLE_ID }}
-          profile-type: IOS_APP_STORE
-          issuer-id: ${{ secrets.APPSTORE_ISSUER_ID }}
-          api-key-id: ${{ secrets.APPSTORE_KEY_ID }}
-          api-private-key: ${{ secrets.APPSTORE_API_PRIVATE_KEY }}
-
-      - name: Archive
+      - name: Archive without signing
         working-directory: ios-native
         run: |
           xcodebuild archive \
@@ -86,32 +52,22 @@ jobs:
             -configuration "$CONFIGURATION" \
             -sdk iphoneos \
             -archivePath "$RUNNER_TEMP/DanceFactory.xcarchive" \
-            DEVELOPMENT_TEAM="$TEAM_ID" \
-            CODE_SIGN_STYLE=Manual \
-            PROVISIONING_PROFILE_SPECIFIER="${{ secrets.IOS_PROVISIONING_PROFILE_NAME }}" \
-            -allowProvisioningUpdates
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY=""
 
-      - name: Export IPA
+      - name: Package unsigned IPA
         working-directory: ios-native
         run: |
-          cat > "$RUNNER_TEMP/ExportOptions.plist" <<PLIST
-          <?xml version="1.0" encoding="UTF-8"?>
-          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-          <plist version="1.0"><dict>
-            <key>method</key><string>app-store-connect</string>
-            <key>signingStyle</key><string>manual</string>
-            <key>teamID</key><string>${TEAM_ID}</string>
-            <key>provisioningProfiles</key><dict><key>${BUNDLE_ID}</key><string>${{ secrets.IOS_PROVISIONING_PROFILE_NAME }}</string></dict>
-          </dict></plist>
-          PLIST
-          xcodebuild -exportArchive \
-            -archivePath "$RUNNER_TEMP/DanceFactory.xcarchive" \
-            -exportPath "$RUNNER_TEMP/export" \
-            -exportOptionsPlist "$RUNNER_TEMP/ExportOptions.plist"
+          app="$RUNNER_TEMP/DanceFactory.xcarchive/Products/Applications/DanceFactory.app"
+          test -d "$app"
+          mkdir -p "$RUNNER_TEMP/unsigned/Payload"
+          cp -R "$app" "$RUNNER_TEMP/unsigned/Payload/"
+          ditto -c -k --sequesterRsrc "$RUNNER_TEMP/unsigned" "$RUNNER_TEMP/DanceFactory-unsigned.ipa"
 
-      - name: Upload IPA
+      - name: Upload unsigned IPA
         uses: actions/upload-artifact@v4
         with:
-          name: DanceFactory-iOS-${{ github.run_number }}
-          path: ${{ runner.temp }}/export/*.ipa
+          name: DanceFactory-iOS-unsigned-${{ github.run_number }}
+          path: ${{ runner.temp }}/DanceFactory-unsigned.ipa
           if-no-files-found: error
