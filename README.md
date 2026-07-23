@@ -60,7 +60,7 @@ F 拍打适合在媒体播放过程中跟随音乐节拍快速建立关键帧：
 
 1. 按空格或播放按钮开始播放。
 2. 按下 `F`：在当前播放位置建立关键帧，开始绿色“保持队形”区间。
-3. 松开 `F`：结束保持，开始红色“队形变化”区间。
+3. 松开 `F`：结束绿色保持区，开始红色“队形变化”区间；此时不创建关键帧。
 4. 再次按下 `F`：结束变化区间，建立下一关键帧并开始新的保持区间。
 5. 按空格暂停：保存当前区间，并在播放头位置自动补充结束帧。
 
@@ -141,6 +141,12 @@ flutter build windows --release
 ```
 
 Release 产物位于 `build/windows/x64/runner/Release/`。
+
+## 原生 iOS 版本
+
+原生 SwiftUI 实现在 `ios-native/`，与 Flutter Windows 版本相互独立。它包含舞者编排、拖动定位、关键帧时间轴、快捷队形，以及 JSON 工程导入导出。
+
+GitHub Actions 工作流 `.github/workflows/ios-native-ipa.yml` 会在 macOS runner 上生成 Xcode 工程、安装签名材料并导出 IPA。首次使用前，在仓库 Secrets 中配置 `IOS_TEAM_ID`、`IOS_CERTIFICATE_BASE64`、`IOS_CERTIFICATE_PASSWORD`、`IOS_KEYCHAIN_PASSWORD`、`IOS_PROVISIONING_PROFILE_NAME`、`APPSTORE_ISSUER_ID`、`APPSTORE_KEY_ID` 和 `APPSTORE_API_PRIVATE_KEY`，Bundle ID 为 `com.dancefactory.ios`。当前公开 Xcode 工具链尚不支持 Swift 7 language mode，因此工程使用可实际构建的 Swift 6 mode，并在每次 CI 构建中输出实际编译器版本。
 
 ## 技术栈
 

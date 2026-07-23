@@ -294,16 +294,12 @@ class FileService {
     final formations = group.formations;
     formations.sort((a, b) => a.timestamp.compareTo(b.timestamp));
 
-    // 找到前后关键帧
+    // 找到当前时间之前的关键帧，用于承载导出对象的元数据。
     Formation? before;
-    Formation? after;
 
     for (final formation in formations) {
       if (formation.timestamp <= timestamp) {
         before = formation;
-      }
-      if (formation.timestamp >= timestamp && after == null) {
-        after = formation;
       }
     }
 
@@ -312,27 +308,26 @@ class FileService {
       return before;
     }
 
-    // 插值
-    if (enableInterpolation && before != null && after != null) {
-      final interpolatedDancers = InterpolationService.interpolateFormation(
-        before,
-        after,
+    // 使用和舞台预览相同的前红后绿算法。
+    if (enableInterpolation) {
+      final interpolatedDancers = InterpolationService.getDancersAtTime(
+        formations,
         timestamp,
-        easing: 'easeInOut',
       );
+      final baseFormation = before ?? formations.last;
       return Formation(
-        id: before.id,
-        name: before.name,
+        id: baseFormation.id,
+        name: baseFormation.name,
         timestamp: timestamp,
-        holdDuration: before.holdDuration,
-        duration: before.duration,
+        holdDuration: baseFormation.holdDuration,
+        duration: baseFormation.duration,
         dancers: interpolatedDancers,
-        notes: before.notes,
+        notes: baseFormation.notes,
       );
     }
 
     // 返回最近的关键帧
-    return before ?? after ?? formations.first;
+    return before ?? formations.first;
   }
 
   /// 渲染队形为图像

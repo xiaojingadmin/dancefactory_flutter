@@ -15,11 +15,17 @@ final formationProvider = ChangeNotifierProvider<FormationProvider>((ref) {
 /// F 键拍打所处的时间轴阶段。
 enum BeatTapPhase { idle, holding, transition }
 
+enum _TimelineRegion { blank, green, red }
+
 /// 快速编队预设。
 enum QuickFormationPattern { line, vShape, arc, circle }
 
 /// 队形编排核心ViewModel
 class FormationProvider extends ChangeNotifier {
+  static const int _defaultRedDuration = 2000;
+  static const int _defaultGreenDuration = 4000;
+  static const int _minimumRegionDuration = 1;
+
   DanceGroup? _currentGroup;
   int _currentFormationIndex = 0;
   int _currentTime = 0;
@@ -33,7 +39,8 @@ class FormationProvider extends ChangeNotifier {
   BeatTapPhase _beatTapPhase = BeatTapPhase.idle;
   String? _beatTapFormationId;
   int? _beatTapReleaseTime;
-  int _beatTapCount = 0;
+  int? _beatTapScanStartTime;
+  final Set<String> _beatTapProtectedFormationIds = {};
   bool _showDancerNames = true;
   bool _showCenterLine = false;
   bool _isDirectionFlipped = false;
@@ -58,6 +65,9 @@ class FormationProvider extends ChangeNotifier {
   bool get enableInterpolation => _enableInterpolation;
   BeatTapPhase get beatTapPhase => _beatTapPhase;
   bool get isBeatTapping => _beatTapPhase != BeatTapPhase.idle;
+  int? get beatTapStartTime =>
+      _findFormationById(_beatTapFormationId)?.timestamp;
+  int? get beatTapReleaseTime => _beatTapReleaseTime;
   bool get showDancerNames => _showDancerNames;
   bool get showCenterLine => _showCenterLine;
   bool get isDirectionFlipped => _isDirectionFlipped;
@@ -89,7 +99,6 @@ class FormationProvider extends ChangeNotifier {
     return InterpolationService.getDancersAtTime(
       _currentGroup!.formations,
       _currentTime,
-      easing: 'easeInOut',
     );
   }
 
@@ -99,7 +108,7 @@ class FormationProvider extends ChangeNotifier {
   }
 
   void setCurrentGroup(DanceGroup? group) {
-    _resetBeatTap(resetCount: true);
+    _resetBeatTap();
     _copiedFormation = null;
     _selectedDancerIds.clear();
     _currentGroup = group;
@@ -154,6 +163,7 @@ class FormationProvider extends ChangeNotifier {
 
   void setCurrentTime(int time) {
     _currentTime = time.clamp(0, _duration);
+    _deleteOldFormationsInScanRange(_currentTime);
     final active = _findFormationById(_beatTapFormationId);
     if (active != null && _currentTime < active.timestamp) {
       _resetBeatTap();
@@ -308,9 +318,10 @@ class FormationProvider extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// 按下 F：结束红色变化段，在当前播放位置创建关键帧并开始绿色保持段。
+  /// 按下 F：创建目标关键帧并开始绿色保持区。
   bool beatTapDown() {
     if (_currentGroup == null ||
+        _currentGroup!.formations.isEmpty ||
         !_isPlaying ||
         _beatTapPhase == BeatTapPhase.holding) {
       return false;
@@ -323,41 +334,24 @@ class FormationProvider extends ChangeNotifier {
       return false;
     }
 
-    _saveStateForUndo();
-    final sourceDancers =
-        currentFormation?.dancers.map((d) => d.copy()).toList() ?? <Dancer>[];
-    Formation? formation;
-    for (final item in _currentGroup!.formations) {
-      if (item.timestamp == timestamp) {
-        formation = item;
-        break;
-      }
+    final isFirstTap = _beatTapPhase == BeatTapPhase.idle;
+    if (isFirstTap) {
+      _beatTapScanStartTime = timestamp;
+      _beatTapProtectedFormationIds.clear();
     }
 
-    final transitionDuration = _beatTapPhase == BeatTapPhase.transition
-        ? timestamp - (_beatTapReleaseTime ?? timestamp)
-        : 0;
+    final formation = _insertKeyframeSmart(timestamp);
+    if (formation == null) return false;
 
-    if (formation == null) {
-      _beatTapCount++;
-      formation = Formation(
-        id: DateTime.now().microsecondsSinceEpoch.toString(),
-        name: '节拍 $_beatTapCount',
-        timestamp: timestamp,
-        holdDuration: 0,
-        duration: transitionDuration,
-        dancers: sourceDancers,
-      );
-      _currentGroup!.formations.add(formation);
-      _currentGroup!.formations
-          .sort((a, b) => a.timestamp.compareTo(b.timestamp));
-    } else {
-      formation.duration = transitionDuration;
-      formation.holdDuration = 0;
+    if (!isFirstTap) {
+      formation.duration = timestamp - (_beatTapReleaseTime ?? timestamp);
     }
+    formation.holdDuration = 0;
+
+    _beatTapProtectedFormationIds.add(formation.id);
 
     _currentFormationIndex =
-        _currentGroup!.formations.indexWhere((f) => f.id == formation!.id);
+        _currentGroup!.formations.indexWhere((f) => f.id == formation.id);
     _beatTapFormationId = formation.id;
     _beatTapReleaseTime = null;
     _beatTapPhase = BeatTapPhase.holding;
@@ -366,7 +360,7 @@ class FormationProvider extends ChangeNotifier {
     return true;
   }
 
-  /// 松开 F：结束绿色保持段并进入红色变化段。
+  /// 松开 F：保存绿色保持时长，并开始红色过渡区。
   bool beatTapUp() {
     if (_beatTapPhase != BeatTapPhase.holding) return false;
 
@@ -377,7 +371,11 @@ class FormationProvider extends ChangeNotifier {
     }
 
     final releaseTime = _currentTime.clamp(formation.timestamp, _duration);
-    formation.holdDuration = releaseTime - formation.timestamp;
+    final holdDuration = releaseTime - formation.timestamp;
+    if (holdDuration > 0) {
+      formation.holdDuration = holdDuration;
+      _recalculateNextRedRegion(formation);
+    }
     _beatTapReleaseTime = releaseTime;
     _beatTapPhase = BeatTapPhase.transition;
     _markDirty();
@@ -399,34 +397,193 @@ class FormationProvider extends ChangeNotifier {
 
     final endTime = _currentTime.clamp(active.timestamp, _duration);
     if (_beatTapPhase == BeatTapPhase.holding) {
-      active.holdDuration = endTime - active.timestamp;
-      _beatTapReleaseTime = endTime;
+      final holdDuration = endTime - active.timestamp;
+      if (holdDuration > 0) {
+        active.holdDuration = holdDuration;
+        _recalculateNextRedRegion(active);
+      }
     }
 
-    if (endTime > active.timestamp &&
-        !_currentGroup!.formations.any((f) => f.timestamp == endTime)) {
-      _beatTapCount++;
-      final endFormation = Formation(
-        id: DateTime.now().microsecondsSinceEpoch.toString(),
-        name: '节拍结束 $_beatTapCount',
-        timestamp: endTime,
-        holdDuration: 0,
-        duration: _beatTapPhase == BeatTapPhase.transition
-            ? endTime - (_beatTapReleaseTime ?? endTime)
-            : 0,
-        dancers: active.dancers.map((d) => d.copy()).toList(),
-      );
-      _currentGroup!.formations.add(endFormation);
-      _currentGroup!.formations
-          .sort((a, b) => a.timestamp.compareTo(b.timestamp));
-      _currentFormationIndex =
-          _currentGroup!.formations.indexWhere((f) => f.id == endFormation.id);
+    if (endTime > active.timestamp) {
+      final endFormation = _insertKeyframeSmart(endTime);
+      if (endFormation != null) {
+        _beatTapProtectedFormationIds.add(endFormation.id);
+        if (_beatTapPhase == BeatTapPhase.transition) {
+          final redDuration = endTime - (_beatTapReleaseTime ?? endTime);
+          if (redDuration > 0) {
+            endFormation.duration = redDuration;
+          }
+        }
+        _currentFormationIndex = _currentGroup!.formations
+            .indexWhere((formation) => formation.id == endFormation.id);
+      }
     }
 
     _resetBeatTap();
     _markDirty();
     notifyListeners();
     return true;
+  }
+
+  Formation? _insertKeyframeSmart(int timestamp) {
+    final group = _currentGroup;
+    if (group == null) return null;
+
+    for (final formation in group.formations) {
+      if (formation.timestamp == timestamp) return formation;
+    }
+
+    _saveStateForUndo();
+    final template = group.formations.isEmpty ? null : group.formations.first;
+    final formation = Formation(
+      id: DateTime.now().microsecondsSinceEpoch.toString(),
+      name: '关键帧 ${_formatTimestamp(timestamp)}',
+      timestamp: timestamp,
+      holdDuration: _defaultGreenDuration,
+      duration: _defaultRedDuration,
+      dancers: template?.dancers.map((dancer) => dancer.copy()).toList(),
+    );
+
+    var insertIndex = group.formations.indexWhere(
+      (item) => item.timestamp > timestamp,
+    );
+    if (insertIndex < 0) {
+      group.formations.add(formation);
+      insertIndex = group.formations.length - 1;
+    } else {
+      group.formations.insert(insertIndex, formation);
+    }
+
+    _adjustAdjacentFormations(insertIndex, timestamp);
+    _currentFormationIndex = insertIndex;
+    _markDirty();
+    return formation;
+  }
+
+  void _adjustAdjacentFormations(int insertIndex, int timestamp) {
+    final formations = _currentGroup!.formations;
+    final formation = formations[insertIndex];
+    final previous = insertIndex > 0 ? formations[insertIndex - 1] : null;
+    final next = insertIndex < formations.length - 1
+        ? formations[insertIndex + 1]
+        : null;
+
+    switch (_determineTimelineRegion(timestamp, previous, next)) {
+      case _TimelineRegion.green:
+        final originalGreenEnd = previous!.timestamp + previous.holdDuration;
+        final maxRedDuration =
+            timestamp - previous.timestamp - _minimumRegionDuration;
+        formation.duration = math.min(
+          _defaultRedDuration,
+          math.max(0, maxRedDuration),
+        );
+        previous.holdDuration = math.max(
+          _minimumRegionDuration,
+          timestamp - formation.duration - previous.timestamp,
+        );
+        formation.holdDuration = math.max(
+          _minimumRegionDuration,
+          originalGreenEnd - timestamp,
+        );
+        if (next != null) {
+          next.duration = math.max(
+            0,
+            next.timestamp - (timestamp + formation.holdDuration),
+          );
+        }
+      case _TimelineRegion.red:
+        final previousGreenEnd = previous!.timestamp + previous.holdDuration;
+        formation.duration = math.max(0, timestamp - previousGreenEnd);
+        formation.holdDuration = _minimumRegionDuration;
+        if (next != null) {
+          next.duration = math.max(
+            0,
+            next.timestamp - (timestamp + formation.holdDuration),
+          );
+        }
+      case _TimelineRegion.blank:
+        formation.duration = previous == null
+            ? 0
+            : math.max(
+                0,
+                timestamp - (previous.timestamp + previous.holdDuration),
+              );
+        formation.holdDuration = _defaultGreenDuration;
+        if (next != null) {
+          if (timestamp + formation.holdDuration > next.timestamp) {
+            formation.holdDuration = math.max(
+              _minimumRegionDuration,
+              next.timestamp - timestamp - _defaultRedDuration,
+            );
+          }
+          next.duration = math.max(
+            0,
+            next.timestamp - (timestamp + formation.holdDuration),
+          );
+        }
+    }
+  }
+
+  _TimelineRegion _determineTimelineRegion(
+    int timestamp,
+    Formation? previous,
+    Formation? next,
+  ) {
+    if (next != null && next.duration > 0) {
+      final redStart = next.timestamp - next.duration;
+      if (timestamp >= redStart && timestamp < next.timestamp) {
+        return _TimelineRegion.red;
+      }
+    }
+
+    if (previous != null) {
+      final greenEnd = previous.timestamp + previous.holdDuration;
+      if (timestamp >= previous.timestamp && timestamp < greenEnd) {
+        return _TimelineRegion.green;
+      }
+    }
+
+    return _TimelineRegion.blank;
+  }
+
+  void _recalculateNextRedRegion(Formation formation) {
+    final formations = _currentGroup!.formations;
+    final index = formations.indexOf(formation);
+    if (index < 0 || index >= formations.length - 1) return;
+
+    final next = formations[index + 1];
+    final greenEnd = formation.timestamp + formation.holdDuration;
+    next.duration = math.max(0, next.timestamp - greenEnd);
+  }
+
+  void _deleteOldFormationsInScanRange(int currentScanTime) {
+    final group = _currentGroup;
+    final scanStart = _beatTapScanStartTime;
+    if (group == null || scanStart == null || currentScanTime <= scanStart) {
+      return;
+    }
+
+    final oldLength = group.formations.length;
+    group.formations.removeWhere(
+      (formation) =>
+          formation.timestamp != 0 &&
+          !_beatTapProtectedFormationIds.contains(formation.id) &&
+          formation.timestamp > scanStart &&
+          formation.timestamp <= currentScanTime,
+    );
+    if (group.formations.length != oldLength) {
+      _markDirty();
+    }
+  }
+
+  String _formatTimestamp(int milliseconds) {
+    final seconds = milliseconds ~/ 1000;
+    final minutes = seconds ~/ 60;
+    final remainingSeconds = seconds % 60;
+    final millis = milliseconds % 1000;
+    return '${minutes.toString().padLeft(2, '0')}:'
+        '${remainingSeconds.toString().padLeft(2, '0')}.'
+        '${millis.toString().padLeft(3, '0')}';
   }
 
   Formation? _findFormationById(String? id) {
@@ -437,13 +594,12 @@ class FormationProvider extends ChangeNotifier {
     return null;
   }
 
-  void _resetBeatTap({bool resetCount = false}) {
+  void _resetBeatTap() {
     _beatTapPhase = BeatTapPhase.idle;
     _beatTapFormationId = null;
     _beatTapReleaseTime = null;
-    if (resetCount) {
-      _beatTapCount = 0;
-    }
+    _beatTapScanStartTime = null;
+    _beatTapProtectedFormationIds.clear();
   }
 
   void deleteFormation(int index) {

@@ -8,6 +8,10 @@ class TimelineWidget extends StatefulWidget {
   final List<Formation> formations;
   final bool isPlaying;
   final String? beatTapStatus;
+  final bool isBeatTapHolding;
+  final bool isBeatTapTransition;
+  final int? beatTapStartTime;
+  final int? beatTapReleaseTime;
   final Function(int time)? onTimeChanged;
   final Function()? onPlayPause;
   final Function(int timestamp)? onFormationTap;
@@ -19,6 +23,10 @@ class TimelineWidget extends StatefulWidget {
     required this.formations,
     this.isPlaying = false,
     this.beatTapStatus,
+    this.isBeatTapHolding = false,
+    this.isBeatTapTransition = false,
+    this.beatTapStartTime,
+    this.beatTapReleaseTime,
     this.onTimeChanged,
     this.onPlayPause,
     this.onFormationTap,
@@ -73,6 +81,10 @@ class _TimelineWidgetState extends State<TimelineWidget> {
                   currentTime: widget.currentTime,
                   duration: widget.duration,
                   formations: widget.formations,
+                  isBeatTapHolding: widget.isBeatTapHolding,
+                  isBeatTapTransition: widget.isBeatTapTransition,
+                  beatTapStartTime: widget.beatTapStartTime,
+                  beatTapReleaseTime: widget.beatTapReleaseTime,
                   isDragging: _isDragging,
                   dragPosition: _dragPosition,
                 ),
@@ -188,6 +200,10 @@ class TimelinePainter extends CustomPainter {
   final int duration;
   final List<Formation> formations;
   final int formationsRevision;
+  final bool isBeatTapHolding;
+  final bool isBeatTapTransition;
+  final int? beatTapStartTime;
+  final int? beatTapReleaseTime;
   final bool isDragging;
   final double? dragPosition;
 
@@ -195,6 +211,10 @@ class TimelinePainter extends CustomPainter {
     required this.currentTime,
     required this.duration,
     required this.formations,
+    this.isBeatTapHolding = false,
+    this.isBeatTapTransition = false,
+    this.beatTapStartTime,
+    this.beatTapReleaseTime,
     this.isDragging = false,
     this.dragPosition,
   }) : formationsRevision = Object.hashAll(
@@ -222,6 +242,7 @@ class TimelinePainter extends CustomPainter {
 
     // F 拍打生成的绿色保持段与红色变化段。
     _drawFormationIntervals(canvas, size);
+    _drawBeatTapPreview(canvas, size);
 
     // 绘制关键帧标记
     _drawFormationMarkers(canvas, size);
@@ -280,7 +301,7 @@ class TimelinePainter extends CustomPainter {
 
       // 关键帧标记线
       final linePaint = Paint()
-        ..color = Colors.cyan
+        ..color = Colors.white
         ..strokeWidth = 2.0;
 
       canvas.drawLine(
@@ -291,7 +312,7 @@ class TimelinePainter extends CustomPainter {
 
       // 关键帧圆点
       final circlePaint = Paint()
-        ..color = Colors.cyan
+        ..color = Colors.white
         ..style = PaintingStyle.fill;
 
       canvas.drawCircle(Offset(x, 15), 5, circlePaint);
@@ -301,7 +322,7 @@ class TimelinePainter extends CustomPainter {
         text: TextSpan(
           text: formation.name,
           style: const TextStyle(
-            color: Colors.cyan,
+            color: Colors.white,
             fontSize: 11,
             fontWeight: FontWeight.bold,
           ),
@@ -335,8 +356,9 @@ class TimelinePainter extends CustomPainter {
     const top = 38.0;
     final height = (size.height - 78).clamp(0.0, size.height);
 
-    for (final formation in formations) {
-      if (formation.duration > 0) {
+    for (var index = 0; index < formations.length; index++) {
+      final formation = formations[index];
+      if (index > 0 && formation.duration > 0) {
         final start = _timeToPosition(
           (formation.timestamp - formation.duration).clamp(0, duration),
           size.width,
@@ -360,6 +382,43 @@ class TimelinePainter extends CustomPainter {
         );
       }
     }
+  }
+
+  void _drawBeatTapPreview(Canvas canvas, Size size) {
+    final startTime = beatTapStartTime;
+    if (startTime == null) return;
+
+    if (isBeatTapHolding) {
+      _drawPreviewRegion(canvas, size, startTime, currentTime, Colors.green);
+      return;
+    }
+
+    final releaseTime = beatTapReleaseTime;
+    if (isBeatTapTransition && releaseTime != null) {
+      _drawPreviewRegion(canvas, size, startTime, releaseTime, Colors.green);
+      _drawPreviewRegion(canvas, size, releaseTime, currentTime, Colors.red);
+    }
+  }
+
+  void _drawPreviewRegion(
+    Canvas canvas,
+    Size size,
+    int startTime,
+    int endTime,
+    Color color,
+  ) {
+    if (endTime <= startTime) return;
+    final start = _timeToPosition(startTime.clamp(0, duration), size.width);
+    final end = _timeToPosition(endTime.clamp(0, duration), size.width);
+    canvas.drawRect(
+      Rect.fromLTWH(
+        start,
+        38,
+        end - start,
+        (size.height - 78).clamp(0, size.height),
+      ),
+      Paint()..color = color.withValues(alpha: 0.5),
+    );
   }
 
   void _drawPlayhead(Canvas canvas, Size size, double x) {
@@ -397,6 +456,10 @@ class TimelinePainter extends CustomPainter {
     return oldDelegate.currentTime != currentTime ||
         oldDelegate.duration != duration ||
         oldDelegate.formationsRevision != formationsRevision ||
+        oldDelegate.isBeatTapHolding != isBeatTapHolding ||
+        oldDelegate.isBeatTapTransition != isBeatTapTransition ||
+        oldDelegate.beatTapStartTime != beatTapStartTime ||
+        oldDelegate.beatTapReleaseTime != beatTapReleaseTime ||
         oldDelegate.isDragging != isDragging ||
         oldDelegate.dragPosition != dragPosition;
   }

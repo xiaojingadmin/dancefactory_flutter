@@ -30,49 +30,30 @@ class InterpolationService {
   /// [fromFormation] 起始关键帧
   /// [toFormation] 结束关键帧
   /// [currentTime] 当前时间（毫秒）
-  /// [easing] 缓动类型：'linear', 'easeIn', 'easeOut', 'easeInOut'
   /// 返回插值后的舞者列表
   static List<Dancer> interpolateFormation(
     Formation fromFormation,
     Formation toFormation,
     int currentTime, {
-    String easing = 'easeInOut',
+    double? progress,
   }) {
     // 计算时间进度（0.0 到 1.0）
     final duration = toFormation.timestamp - fromFormation.timestamp;
     if (duration <= 0) return fromFormation.dancers;
 
     final elapsed = currentTime - fromFormation.timestamp;
-    double t = (elapsed / duration).clamp(0.0, 1.0);
-
-    // 应用缓动函数
-    switch (easing) {
-      case 'easeIn':
-        t = easeIn(t);
-        break;
-      case 'easeOut':
-        t = easeOut(t);
-        break;
-      case 'easeInOut':
-        t = easeInOut(t);
-        break;
-      case 'linear':
-      default:
-        // 保持线性
-        break;
-    }
+    double t = progress ?? (elapsed / duration).clamp(0.0, 1.0);
 
     // 对每个舞者进行插值
     final interpolatedDancers = <Dancer>[];
 
-    for (int i = 0; i < fromFormation.dancers.length; i++) {
+    final dancerCount = min(
+      fromFormation.dancers.length,
+      toFormation.dancers.length,
+    );
+    for (int i = 0; i < dancerCount; i++) {
       final fromDancer = fromFormation.dancers[i];
-
-      // 在目标关键帧中找到对应的舞者
-      final toDancer = toFormation.dancers.firstWhere(
-        (d) => d.id == fromDancer.id,
-        orElse: () => fromDancer, // 如果找不到，使用起始位置
-      );
+      final toDancer = toFormation.dancers[i];
 
       // 插值位置
       final interpolatedX = lerp(fromDancer.x, toDancer.x, t);
@@ -97,44 +78,39 @@ class InterpolationService {
   /// 返回插值后的舞者列表，如果没有关键帧返回空列表
   static List<Dancer> getDancersAtTime(
     List<Formation> formations,
-    int currentTime, {
-    String easing = 'easeInOut',
-  }) {
+    int currentTime,
+  ) {
     if (formations.isEmpty) return [];
 
-    // 找到当前时间所在的关键帧区间
-    Formation? fromFormation;
-    Formation? toFormation;
+    for (var index = 0; index < formations.length; index++) {
+      final formation = formations[index];
+      final redStart = formation.timestamp - formation.duration;
+      final greenEnd = formation.timestamp + formation.holdDuration;
 
-    for (int i = 0; i < formations.length; i++) {
-      if (formations[i].timestamp <= currentTime) {
-        fromFormation = formations[i];
-        // 如果有下一个关键帧，设置为目标
-        if (i + 1 < formations.length) {
-          toFormation = formations[i + 1];
-        }
-      } else {
-        break;
+      // 红色区属于目标帧的前面，只在这里做线性插值。
+      if (index > 0 &&
+          formation.duration > 0 &&
+          currentTime >= redStart &&
+          currentTime < formation.timestamp) {
+        final sourceFormation = formations[index - 1];
+        final elapsed = currentTime - redStart;
+        final progress = (elapsed / formation.duration).clamp(0.0, 1.0);
+        return interpolateFormation(
+          sourceFormation,
+          formation,
+          currentTime,
+          progress: progress,
+        );
+      }
+
+      // 绿色区完全静止，直接返回当前帧。
+      if (currentTime >= formation.timestamp && currentTime < greenEnd) {
+        return formation.dancers;
       }
     }
 
-    // 如果在第一个关键帧之前
-    if (fromFormation == null) {
-      return formations.first.dancers;
-    }
-
-    // 如果在最后一个关键帧之后，或者没有下一个关键帧
-    if (toFormation == null || currentTime >= toFormation.timestamp) {
-      return fromFormation.dancers;
-    }
-
-    // 在两个关键帧之间，进行插值
-    return interpolateFormation(
-      fromFormation,
-      toFormation,
-      currentTime,
-      easing: easing,
-    );
+    // 空白区或最后一帧之后保持最后一帧。
+    return formations.last.dancers;
   }
 
   /// 计算舞者在两个关键帧之间的运动路径
@@ -150,7 +126,8 @@ class InterpolationService {
     String dancerId, {
     int steps = 20,
   }) {
-    final fromDancer = fromFormation.dancers.firstWhere((d) => d.id == dancerId);
+    final fromDancer =
+        fromFormation.dancers.firstWhere((d) => d.id == dancerId);
     final toDancer = toFormation.dancers.firstWhere(
       (d) => d.id == dancerId,
       orElse: () => fromDancer,
@@ -173,7 +150,8 @@ class InterpolationService {
     Formation toFormation,
     String dancerId,
   ) {
-    final fromDancer = fromFormation.dancers.firstWhere((d) => d.id == dancerId);
+    final fromDancer =
+        fromFormation.dancers.firstWhere((d) => d.id == dancerId);
     final toDancer = toFormation.dancers.firstWhere(
       (d) => d.id == dancerId,
       orElse: () => fromDancer,

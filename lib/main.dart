@@ -826,6 +826,12 @@ class MainWindow extends ConsumerWidget {
                         duration: formation.duration,
                         formations: formation.currentGroup!.formations,
                         isPlaying: formation.isPlaying,
+                        isBeatTapHolding:
+                            formation.beatTapPhase == BeatTapPhase.holding,
+                        isBeatTapTransition:
+                            formation.beatTapPhase == BeatTapPhase.transition,
+                        beatTapStartTime: formation.beatTapStartTime,
+                        beatTapReleaseTime: formation.beatTapReleaseTime,
                         beatTapStatus: formation.beatTapPhase == BeatTapPhase.holding
                             ? 'F 拍打：保持'
                             : formation.beatTapPhase == BeatTapPhase.transition
