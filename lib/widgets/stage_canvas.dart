@@ -12,6 +12,10 @@ class StageCanvas extends StatefulWidget {
   final Function(String dancerId, double x, double y)? onDancerMoved;
   final Function(String dancerId, bool isMultiSelect)? onDancerSelected;
   final Set<String>? selectedDancerIds; // 改为Set支持多选
+  final bool showDancerNames;
+  final bool showCenterLine;
+  final bool isDirectionFlipped;
+  final bool autoSnap;
 
   const StageCanvas({
     super.key,
@@ -22,6 +26,10 @@ class StageCanvas extends StatefulWidget {
     this.onDancerMoved,
     this.onDancerSelected,
     this.selectedDancerIds,
+    this.showDancerNames = true,
+    this.showCenterLine = false,
+    this.isDirectionFlipped = false,
+    this.autoSnap = true,
   });
 
   @override
@@ -31,29 +39,25 @@ class StageCanvas extends StatefulWidget {
 class _StageCanvasState extends State<StageCanvas> {
   String? _draggingDancerId;
   Offset? _dragOffset;
-  bool _isCtrlPressed = false;
 
   @override
   Widget build(BuildContext context) {
-    return RawKeyboardListener(
-      focusNode: FocusNode(),
-      onKey: (event) {
-        setState(() {
-          _isCtrlPressed = event.isControlPressed || event.isMetaPressed;
-        });
+    return GestureDetector(
+      onPanStart: (details) {
+        final localPosition = details.localPosition;
+        final dancer = _findDancerAtPosition(localPosition);
+        if (dancer != null) {
+          setState(() {
+            _draggingDancerId = dancer.id;
+            widget.onDancerSelected?.call(
+              dancer.id,
+              HardwareKeyboard.instance.isControlPressed ||
+                  HardwareKeyboard.instance.isMetaPressed,
+            );
+          });
+        }
       },
-      child: GestureDetector(
-        onPanStart: (details) {
-          final localPosition = details.localPosition;
-          final dancer = _findDancerAtPosition(localPosition);
-          if (dancer != null) {
-            setState(() {
-              _draggingDancerId = dancer.id;
-              widget.onDancerSelected?.call(dancer.id, _isCtrlPressed);
-            });
-          }
-        },
-        onPanUpdate: (details) {
+      onPanUpdate: (details) {
         if (_draggingDancerId != null) {
           setState(() {
             _dragOffset = details.localPosition;
@@ -68,29 +72,38 @@ class _StageCanvasState extends State<StageCanvas> {
           // 将屏幕坐标转换为舞台坐标
           final stageCoords = _screenToStageCoords(_dragOffset!, size);
 
-          // 网格吸附（0.5m精度）
-          final snappedX = (stageCoords.dx * 2).round() / 2.0;
-          final snappedY = (stageCoords.dy * 2).round() / 2.0;
+          final x = widget.autoSnap
+              ? (stageCoords.dx * 2).round() / 2.0
+              : stageCoords.dx;
+          final y = widget.autoSnap
+              ? (stageCoords.dy * 2).round() / 2.0
+              : stageCoords.dy;
 
-          widget.onDancerMoved?.call(_draggingDancerId!, snappedX, snappedY);
+          widget.onDancerMoved?.call(
+            _draggingDancerId!,
+            x.clamp(-widget.stageWidth / 2, widget.stageWidth / 2),
+            y.clamp(-widget.stageDepth / 2, widget.stageDepth / 2),
+          );
         }
         setState(() {
           _draggingDancerId = null;
           _dragOffset = null;
         });
       },
-        child: CustomPaint(
-          painter: StagePainter(
-            formation: widget.formation,
-            interpolatedDancers: widget.interpolatedDancers,
-            stageWidth: widget.stageWidth,
-            stageDepth: widget.stageDepth,
-            selectedDancerIds: widget.selectedDancerIds,
-            draggingDancerId: _draggingDancerId,
-            dragOffset: _dragOffset,
-          ),
-          size: Size.infinite,
+      child: CustomPaint(
+        painter: StagePainter(
+          formation: widget.formation,
+          interpolatedDancers: widget.interpolatedDancers,
+          stageWidth: widget.stageWidth,
+          stageDepth: widget.stageDepth,
+          selectedDancerIds: widget.selectedDancerIds,
+          showDancerNames: widget.showDancerNames,
+          showCenterLine: widget.showCenterLine,
+          isDirectionFlipped: widget.isDirectionFlipped,
+          draggingDancerId: _draggingDancerId,
+          dragOffset: _dragOffset,
         ),
+        size: Size.infinite,
       ),
     );
   }
@@ -125,7 +138,9 @@ class _StageCanvasState extends State<StageCanvas> {
     final scale = scaleX < scaleY ? scaleX : scaleY;
 
     return Offset(
-      centerX + stageCoords.dx * scale,
+      centerX +
+          (widget.isDirectionFlipped ? -stageCoords.dx : stageCoords.dx) *
+              scale,
       centerY - stageCoords.dy * scale, // Y轴翻转
     );
   }
@@ -139,8 +154,9 @@ class _StageCanvasState extends State<StageCanvas> {
     final scaleY = (canvasSize.height - margin * 2) / widget.stageDepth;
     final scale = scaleX < scaleY ? scaleX : scaleY;
 
+    final x = (screenCoords.dx - centerX) / scale;
     return Offset(
-      (screenCoords.dx - centerX) / scale,
+      widget.isDirectionFlipped ? -x : x,
       -(screenCoords.dy - centerY) / scale, // Y轴翻转
     );
   }
@@ -153,6 +169,11 @@ class StagePainter extends CustomPainter {
   final double stageWidth;
   final double stageDepth;
   final Set<String>? selectedDancerIds; // 改为Set支持多选
+  final bool showDancerNames;
+  final bool showCenterLine;
+  final bool isDirectionFlipped;
+  final int formationRevision;
+  final int selectionRevision;
   final String? draggingDancerId;
   final Offset? dragOffset;
 
@@ -162,9 +183,27 @@ class StagePainter extends CustomPainter {
     required this.stageWidth,
     required this.stageDepth,
     this.selectedDancerIds,
+    this.showDancerNames = true,
+    this.showCenterLine = false,
+    this.isDirectionFlipped = false,
     this.draggingDancerId,
     this.dragOffset,
-  });
+  })  : formationRevision = Object.hashAll(
+          (formation?.dancers ?? const <Dancer>[]).map(
+            (dancer) => Object.hash(
+              dancer.id,
+              dancer.name,
+              dancer.x,
+              dancer.y,
+              dancer.z,
+              dancer.rotation,
+              dancer.scale,
+            ),
+          ),
+        ),
+        selectionRevision = Object.hashAllUnordered(
+          selectedDancerIds ?? const <String>{},
+        );
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -192,6 +231,10 @@ class StagePainter extends CustomPainter {
     // 绘制坐标轴
     _drawAxes(canvas, size, centerX, centerY, scale);
 
+    if (showCenterLine) {
+      _drawCenterLine(canvas, size, centerX);
+    }
+
     // 绘制舞者
     final dancersToRender = interpolatedDancers ?? formation?.dancers ?? [];
     for (final dancer in dancersToRender) {
@@ -203,7 +246,7 @@ class StagePainter extends CustomPainter {
         position = dragOffset!;
       } else {
         position = Offset(
-          centerX + dancer.x * scale,
+          centerX + (isDirectionFlipped ? -dancer.x : dancer.x) * scale,
           centerY - dancer.y * scale,
         );
       }
@@ -212,7 +255,8 @@ class StagePainter extends CustomPainter {
     }
   }
 
-  void _drawGrid(Canvas canvas, Size size, double centerX, double centerY, double scale) {
+  void _drawGrid(
+      Canvas canvas, Size size, double centerX, double centerY, double scale) {
     final gridPaint = Paint()
       ..color = const Color(0xFF2A2A3F)
       ..strokeWidth = 1.0;
@@ -243,7 +287,8 @@ class StagePainter extends CustomPainter {
     }
   }
 
-  void _drawStageBounds(Canvas canvas, double centerX, double centerY, double scale) {
+  void _drawStageBounds(
+      Canvas canvas, double centerX, double centerY, double scale) {
     final boundsPaint = Paint()
       ..color = Colors.blue.withOpacity(0.3)
       ..strokeWidth = 2.0
@@ -258,7 +303,8 @@ class StagePainter extends CustomPainter {
     canvas.drawRect(rect, boundsPaint);
   }
 
-  void _drawAxes(Canvas canvas, Size size, double centerX, double centerY, double scale) {
+  void _drawAxes(
+      Canvas canvas, Size size, double centerX, double centerY, double scale) {
     // X轴（红色）
     final xAxisPaint = Paint()
       ..color = Colors.red.withOpacity(0.5)
@@ -282,7 +328,8 @@ class StagePainter extends CustomPainter {
     );
   }
 
-  void _drawDancer(Canvas canvas, Dancer dancer, Offset position, bool isSelected, bool isDragging) {
+  void _drawDancer(Canvas canvas, Dancer dancer, Offset position,
+      bool isSelected, bool isDragging) {
     // 舞者圆圈
     final dancerPaint = Paint()
       ..color = Color(dancer.color)
@@ -310,6 +357,8 @@ class StagePainter extends CustomPainter {
       canvas.drawCircle(position, radius, shadowPaint);
     }
 
+    if (!showDancerNames) return;
+
     // 舞者名称
     final textPainter = TextPainter(
       text: TextSpan(
@@ -333,13 +382,37 @@ class StagePainter extends CustomPainter {
     );
   }
 
+  void _drawCenterLine(Canvas canvas, Size size, double centerX) {
+    final paint = Paint()
+      ..color = Colors.amber.withValues(alpha: 0.8)
+      ..strokeWidth = 2;
+    for (double y = 0; y < size.height; y += 10) {
+      canvas.drawLine(Offset(centerX, y), Offset(centerX, y + 5), paint);
+    }
+
+    final textPainter = TextPainter(
+      text: const TextSpan(
+        text: 'C',
+        style: TextStyle(
+          color: Colors.amber,
+          fontSize: 12,
+          fontWeight: FontWeight.bold,
+        ),
+      ),
+      textDirection: TextDirection.ltr,
+    )..layout();
+    textPainter.paint(canvas, Offset(centerX + 6, 8));
+  }
+
   @override
   bool shouldRepaint(StagePainter oldDelegate) {
-    return oldDelegate.formation != formation ||
-        oldDelegate.selectedDancerIds != selectedDancerIds ||
+    return oldDelegate.formationRevision != formationRevision ||
+        oldDelegate.selectionRevision != selectionRevision ||
+        oldDelegate.showDancerNames != showDancerNames ||
+        oldDelegate.showCenterLine != showCenterLine ||
+        oldDelegate.isDirectionFlipped != isDirectionFlipped ||
         oldDelegate.draggingDancerId != draggingDancerId ||
         oldDelegate.dragOffset != dragOffset ||
         oldDelegate.interpolatedDancers != interpolatedDancers;
   }
 }
-

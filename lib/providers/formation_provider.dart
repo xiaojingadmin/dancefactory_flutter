@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../models/dance_group.dart';
@@ -12,6 +14,9 @@ final formationProvider = ChangeNotifierProvider<FormationProvider>((ref) {
 
 /// F 键拍打所处的时间轴阶段。
 enum BeatTapPhase { idle, holding, transition }
+
+/// 快速编队预设。
+enum QuickFormationPattern { line, vShape, arc, circle }
 
 /// 队形编排核心ViewModel
 class FormationProvider extends ChangeNotifier {
@@ -29,6 +34,11 @@ class FormationProvider extends ChangeNotifier {
   String? _beatTapFormationId;
   int? _beatTapReleaseTime;
   int _beatTapCount = 0;
+  bool _showDancerNames = true;
+  bool _showCenterLine = false;
+  bool _isDirectionFlipped = false;
+  bool _autoSnap = true;
+  Formation? _copiedFormation;
 
   // Undo/Redo栈
   final List<DanceGroup> _undoStack = [];
@@ -48,12 +58,21 @@ class FormationProvider extends ChangeNotifier {
   bool get enableInterpolation => _enableInterpolation;
   BeatTapPhase get beatTapPhase => _beatTapPhase;
   bool get isBeatTapping => _beatTapPhase != BeatTapPhase.idle;
+  bool get showDancerNames => _showDancerNames;
+  bool get showCenterLine => _showCenterLine;
+  bool get isDirectionFlipped => _isDirectionFlipped;
+  bool get autoSnap => _autoSnap;
+  bool get canCopyPreviousFormation =>
+      _currentGroup != null && _currentFormationIndex > 0;
+  bool get canPasteFormation =>
+      _currentGroup != null && _copiedFormation != null;
   Set<String> get selectedDancerIds => _selectedDancerIds;
   bool get hasSelection => _selectedDancerIds.isNotEmpty;
 
   Formation? get currentFormation {
     if (_currentGroup == null || _currentGroup!.formations.isEmpty) return null;
-    if (_currentFormationIndex < 0 || _currentFormationIndex >= _currentGroup!.formations.length) {
+    if (_currentFormationIndex < 0 ||
+        _currentFormationIndex >= _currentGroup!.formations.length) {
       return null;
     }
     return _currentGroup!.formations[_currentFormationIndex];
@@ -81,6 +100,8 @@ class FormationProvider extends ChangeNotifier {
 
   void setCurrentGroup(DanceGroup? group) {
     _resetBeatTap(resetCount: true);
+    _copiedFormation = null;
+    _selectedDancerIds.clear();
     _currentGroup = group;
     _currentFormationIndex = 0;
     _currentTime = 0;
@@ -253,7 +274,8 @@ class FormationProvider extends ChangeNotifier {
   void updateDancerPosition(String dancerId, double x, double y) {
     if (currentFormation == null) return;
 
-    final dancer = currentFormation!.dancers.firstWhere((d) => d.id == dancerId);
+    final dancer =
+        currentFormation!.dancers.firstWhere((d) => d.id == dancerId);
     dancer.x = x;
     dancer.y = y;
 
@@ -274,11 +296,13 @@ class FormationProvider extends ChangeNotifier {
 
     // 复制当前关键帧的舞者位置
     if (currentFormation != null) {
-      formation.dancers = currentFormation!.dancers.map((d) => d.copy()).toList();
+      formation.dancers =
+          currentFormation!.dancers.map((d) => d.copy()).toList();
     }
 
     _currentGroup!.formations.add(formation);
-    _currentGroup!.formations.sort((a, b) => a.timestamp.compareTo(b.timestamp));
+    _currentGroup!.formations
+        .sort((a, b) => a.timestamp.compareTo(b.timestamp));
 
     _markDirty();
     notifyListeners();
@@ -325,7 +349,8 @@ class FormationProvider extends ChangeNotifier {
         dancers: sourceDancers,
       );
       _currentGroup!.formations.add(formation);
-      _currentGroup!.formations.sort((a, b) => a.timestamp.compareTo(b.timestamp));
+      _currentGroup!.formations
+          .sort((a, b) => a.timestamp.compareTo(b.timestamp));
     } else {
       formation.duration = transitionDuration;
       formation.holdDuration = 0;
@@ -392,7 +417,8 @@ class FormationProvider extends ChangeNotifier {
         dancers: active.dancers.map((d) => d.copy()).toList(),
       );
       _currentGroup!.formations.add(endFormation);
-      _currentGroup!.formations.sort((a, b) => a.timestamp.compareTo(b.timestamp));
+      _currentGroup!.formations
+          .sort((a, b) => a.timestamp.compareTo(b.timestamp));
       _currentFormationIndex =
           _currentGroup!.formations.indexWhere((f) => f.id == endFormation.id);
     }
@@ -538,6 +564,148 @@ class FormationProvider extends ChangeNotifier {
     notifyListeners();
   }
 
+  void toggleDancerNames() {
+    _showDancerNames = !_showDancerNames;
+    notifyListeners();
+  }
+
+  void toggleCenterLine() {
+    _showCenterLine = !_showCenterLine;
+    notifyListeners();
+  }
+
+  void toggleDirection() {
+    _isDirectionFlipped = !_isDirectionFlipped;
+    notifyListeners();
+  }
+
+  void toggleAutoSnap() {
+    _autoSnap = !_autoSnap;
+    notifyListeners();
+  }
+
+  /// 将当前关键帧的舞者整理到 0.5 米网格。
+  bool alignCurrentFormationToGrid() {
+    final formation = currentFormation;
+    if (formation == null || formation.dancers.isEmpty) return false;
+
+    _saveStateForUndo();
+    for (final dancer in formation.dancers) {
+      dancer.x = (dancer.x * 2).round() / 2.0;
+      dancer.y = (dancer.y * 2).round() / 2.0;
+    }
+    _markDirty();
+    notifyListeners();
+    return true;
+  }
+
+  /// 按当前舞者人数生成一组居中的常用队形。
+  bool applyQuickFormation(QuickFormationPattern pattern) {
+    final formation = currentFormation;
+    final group = _currentGroup;
+    if (formation == null || group == null || formation.dancers.isEmpty) {
+      return false;
+    }
+
+    _saveStateForUndo();
+    final count = formation.dancers.length;
+    final maxX = math.max(0.0, group.stageWidth / 2 - 0.5);
+    final maxY = math.max(0.0, group.stageDepth / 2 - 0.5);
+    final spacing = math.min(1.2, count > 1 ? (maxX * 2) / (count - 1) : 1.0);
+
+    for (var i = 0; i < count; i++) {
+      double x;
+      double y;
+      final centeredIndex = i - (count - 1) / 2;
+
+      switch (pattern) {
+        case QuickFormationPattern.line:
+          x = centeredIndex * spacing;
+          y = 0;
+        case QuickFormationPattern.vShape:
+          x = centeredIndex * spacing;
+          y = centeredIndex.abs() * 0.65 - math.min(maxY, 1.5);
+        case QuickFormationPattern.arc:
+          final progress = count == 1 ? 0.5 : i / (count - 1);
+          final angle = math.pi * (0.15 + progress * 0.7);
+          final radius = math.min(maxX, maxY) * 0.85;
+          x = -math.cos(angle) * radius;
+          y = math.sin(angle) * radius - radius * 0.65;
+        case QuickFormationPattern.circle:
+          if (count == 1) {
+            x = 0;
+            y = 0;
+          } else {
+            final angle = -math.pi / 2 + math.pi * 2 * i / count;
+            final radius = math.min(maxX, maxY) * 0.75;
+            x = math.cos(angle) * radius;
+            y = math.sin(angle) * radius;
+          }
+      }
+
+      formation.dancers[i]
+        ..x = _snapAndClamp(x, maxX)
+        ..y = _snapAndClamp(y, maxY);
+    }
+
+    _markDirty();
+    notifyListeners();
+    return true;
+  }
+
+  /// 把上一关键帧中同一舞者的站位复制到当前关键帧。
+  bool copyPreviousFormationPositions() {
+    if (!canCopyPreviousFormation || currentFormation == null) return false;
+
+    _saveStateForUndo();
+    final previous = _currentGroup!.formations[_currentFormationIndex - 1];
+    final previousById = {
+      for (final dancer in previous.dancers) dancer.id: dancer
+    };
+    for (final dancer in currentFormation!.dancers) {
+      final source = previousById[dancer.id];
+      if (source == null) continue;
+      dancer
+        ..x = source.x
+        ..y = source.y
+        ..z = source.z
+        ..rotation = source.rotation
+        ..scale = source.scale;
+    }
+
+    _markDirty();
+    notifyListeners();
+    return true;
+  }
+
+  bool copyCurrentFormation() {
+    if (currentFormation == null) return false;
+    _copiedFormation = currentFormation!.copy();
+    notifyListeners();
+    return true;
+  }
+
+  /// 粘贴完整舞者队形，保留目标关键帧的名称、时间和红绿区间。
+  bool pasteFormation() {
+    if (currentFormation == null || _copiedFormation == null) return false;
+
+    _saveStateForUndo();
+    currentFormation!
+      ..dancers = _copiedFormation!.dancers.map((d) => d.copy()).toList()
+      ..notes = _copiedFormation!.notes;
+    _selectedDancerIds.removeWhere(
+      (id) => !currentFormation!.dancers.any((dancer) => dancer.id == id),
+    );
+    _currentGroup!.dancerCount = currentFormation!.dancers.length;
+    _markDirty();
+    notifyListeners();
+    return true;
+  }
+
+  double _snapAndClamp(double value, double limit) {
+    return ((value * 2).round() / 2.0).clamp(-limit, limit);
+  }
+
   /// 删除所有选中的舞者
   void deleteSelectedDancers() {
     if (_currentGroup == null || _selectedDancerIds.isEmpty) return;
@@ -573,7 +741,8 @@ class FormationProvider extends ChangeNotifier {
 
       for (var dancer in dancersToDuplicate) {
         final newDancer = Dancer(
-          id: DateTime.now().millisecondsSinceEpoch.toString() + '_${newDancerIds.length}',
+          id: DateTime.now().millisecondsSinceEpoch.toString() +
+              '_${newDancerIds.length}',
           name: '${dancer.name} (副本)',
           x: dancer.x + offset,
           y: dancer.y + offset,

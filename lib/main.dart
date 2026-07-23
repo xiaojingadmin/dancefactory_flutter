@@ -10,6 +10,7 @@ import 'widgets/team_preset_dialog.dart';
 import 'widgets/about_dialog.dart' as about;
 import 'widgets/export_video_dialog.dart';
 import 'widgets/export_progress_dialog.dart';
+import 'widgets/quick_actions_panel.dart';
 import 'services/keyboard_shortcut_service.dart';
 import 'services/file_service.dart';
 
@@ -788,6 +789,10 @@ class MainWindow extends ConsumerWidget {
                                     stageWidth: formation.currentGroup!.stageWidth,
                                     stageDepth: formation.currentGroup!.stageDepth,
                                     selectedDancerIds: formation.selectedDancerIds,
+                                    showDancerNames: formation.showDancerNames,
+                                    showCenterLine: formation.showCenterLine,
+                                    isDirectionFlipped: formation.isDirectionFlipped,
+                                    autoSnap: formation.autoSnap,
                                     onDancerMoved: (dancerId, x, y) {
                                       formationNotifier.updateDancerPosition(
                                         dancerId,
@@ -1013,6 +1018,28 @@ class MainWindow extends ConsumerWidget {
                       ),
                     ],
                   ),
+                ),
+                QuickActionsPanel(
+                  enabled: formation.currentFormation != null,
+                  hasDancers: formation.currentFormation != null &&
+                      formation.currentFormation!.dancers.isNotEmpty,
+                  hasSelection: formation.hasSelection,
+                  canCopyPrevious: formation.canCopyPreviousFormation,
+                  canPaste: formation.canPasteFormation,
+                  showDancerNames: formation.showDancerNames,
+                  showCenterLine: formation.showCenterLine,
+                  isDirectionFlipped: formation.isDirectionFlipped,
+                  autoSnap: formation.autoSnap,
+                  onAlignGrid: formationNotifier.alignCurrentFormationToGrid,
+                  onQuickFormation: formationNotifier.applyQuickFormation,
+                  onClearSelection: formationNotifier.clearSelection,
+                  onToggleNames: formationNotifier.toggleDancerNames,
+                  onCopyPrevious: formationNotifier.copyPreviousFormationPositions,
+                  onCopyFormation: formationNotifier.copyCurrentFormation,
+                  onPasteFormation: formationNotifier.pasteFormation,
+                  onToggleCenterLine: formationNotifier.toggleCenterLine,
+                  onToggleDirection: formationNotifier.toggleDirection,
+                  onToggleAutoSnap: formationNotifier.toggleAutoSnap,
                 ),
               ],
             ),
